@@ -1,0 +1,234 @@
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.PrintWriter;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+public class Servidor {
+
+    private static final Map<String, ClientHandler> CLIENTES = new ConcurrentHashMap<>();
+
+    private Servidor() {
+    }
+
+    static void iniciarServidor() {
+        try (ServerSocket serverSocket = new ServerSocket(Utilidades.PUERTO)) {
+            System.out.println("Servidor iniciado en el puerto " + Utilidades.PUERTO + ".");
+            System.out.println("Esperando clientes...");
+
+            while (true) {
+                Socket socketCliente = serverSocket.accept();
+                System.out.println("[CONEXION] Nueva conexión desde " + socketCliente.getInetAddress());
+                new ClientHandler(socketCliente).start();
+            }
+        } catch (IOException e) {
+            System.out.println("Error en el servidor: " + e.getMessage());
+        }
+    }
+
+    static class ClientHandler extends Thread {
+        private final Socket socket;
+        private BufferedReader entrada;
+        private PrintWriter salida;
+        private String nombreUsuario;
+
+        ClientHandler(Socket socket) {
+            this.socket = socket;
+        }
+
+        @Override
+        public void run() {
+            try {
+                entrada = new BufferedReader(new InputStreamReader(socket.getInputStream()));
+                salida = new PrintWriter(socket.getOutputStream(), true);
+
+                String nombreSolicitado = entrada.readLine();
+                if (nombreSolicitado == null) {
+                    cerrarConexion();
+                    return;
+                }
+
+                nombreUsuario = registrarNombreUnico(nombreSolicitado);
+                salida.println("Bienvenido/a " + nombreUsuario + ".");
+                if (!nombreUsuario.equals(nombreSolicitado.trim())) {
+                    salida.println("El nombre solicitado ya estaba en uso. Se te asignó: " + nombreUsuario);
+                }
+                salida.println(Utilidades.menuAyuda());
+
+                Utilidades.log(nombreUsuario + " quedó conectado.");
+                broadcastSistema(nombreUsuario + " se unió al chat.", nombreUsuario);
+
+                String mensaje;
+                while ((mensaje = entrada.readLine()) != null) {
+                    mensaje = mensaje.trim();
+                    if (mensaje.isEmpty()) {
+                        salida.println("[SERVIDOR] El mensaje está vacío.");
+                        continue;
+                    }
+
+                    Utilidades.log(nombreUsuario + " -> " + mensaje);
+
+                    if ("SALIR".equalsIgnoreCase(mensaje)) {
+                        salida.println("[SERVIDOR] Desconectado. Nos vemos!");
+                        break;
+                    }
+
+                    procesarComando(mensaje);
+                }
+            } catch (IOException e) {
+                Utilidades.log("Conexión cerrada con " + nombreUsuario + ": " + e.getMessage());
+            } finally {
+                desconectarCliente();
+            }
+        }
+
+        private void procesarComando(String mensaje) {
+            String mensajeMayus = mensaje.toUpperCase(Locale.ROOT);
+
+            if ("*HELP".equals(mensajeMayus)) {
+                salida.println(Utilidades.menuAyuda());
+                return;
+            }
+
+            if ("*TIME".equals(mensajeMayus) || "*DATE".equals(mensajeMayus)) {
+                salida.println("[SERVIDOR] Fecha y hora: " + Utilidades.ahora());
+                return;
+            }
+
+            if ("*LIST".equals(mensajeMayus)) {
+                salida.println("[SERVIDOR] Conectados: " + listarClientes());
+                return;
+            }
+
+            if (mensajeMayus.startsWith("*RESOLVE ")) {
+                String expresion = mensaje.substring(9).replace("\"", "").trim();
+                try {
+                    double resultado = Utilidades.evaluarMatematica(expresion);
+                    salida.println("[SERVIDOR] Resultado: " + resultado);
+                } catch (RuntimeException e) {
+                    salida.println("[SERVIDOR] Error al resolver la expresión: " + e.getMessage());
+                }
+                return;
+            }
+
+            if (mensajeMayus.startsWith("*ALL ")) {
+                String contenido = Utilidades.limpiarTextoMensaje(mensaje.substring(5));
+                if (contenido.isEmpty()) {
+                    salida.println("[SERVIDOR] Debés escribir un mensaje para enviar a todos.");
+                    return;
+                }
+
+                broadcastUsuario(nombreUsuario, contenido);
+                salida.println("[SERVIDOR] Mensaje enviado a todos los clientes.");
+                return;
+            }
+
+            if (mensaje.startsWith("*")) {
+                enviarPrivado(mensaje);
+                return;
+            }
+
+            salida.println("[SERVIDOR] Comando no reconocido. Usá *HELP para ver las opciones.");
+        }
+
+        private void enviarPrivado(String mensaje) {
+            int primerEspacio = mensaje.indexOf(' ');
+            if (primerEspacio <= 1) {
+                salida.println("[SERVIDOR] Formato inválido. Usá *usuario mensaje");
+                return;
+            }
+
+            String destinatario = mensaje.substring(1, primerEspacio).trim();
+            String contenido = Utilidades.limpiarTextoMensaje(mensaje.substring(primerEspacio + 1));
+
+            if (contenido.isEmpty()) {
+                salida.println("[SERVIDOR] Debés escribir un mensaje para enviar.");
+                return;
+            }
+
+            ClientHandler clienteDestino = buscarCliente(destinatario);
+            if (clienteDestino == null) {
+                salida.println("[SERVIDOR] El usuario '" + destinatario + "' no existe o no está conectado.");
+                return;
+            }
+
+            if (clienteDestino == this) {
+                salida.println("[SERVIDOR] No hace falta enviarte un mensaje a vos mismo.");
+                return;
+            }
+
+            clienteDestino.salida.println("[PRIVADO de " + nombreUsuario + "] " + contenido);
+            salida.println("[SERVIDOR] Mensaje privado enviado a " + clienteDestino.nombreUsuario + ".");
+        }
+
+        private void desconectarCliente() {
+            if (nombreUsuario != null) {
+                CLIENTES.remove(nombreUsuario.toLowerCase(Locale.ROOT), this);
+                Utilidades.log(nombreUsuario + " se desconectó.");
+                broadcastSistema(nombreUsuario + " salió del chat.", nombreUsuario);
+            }
+            cerrarConexion();
+        }
+
+        private String registrarNombreUnico(String nombreSolicitado) {
+            String base = nombreSolicitado == null ? "" : nombreSolicitado.trim();
+            if (base.isEmpty()) {
+                base = "Cliente";
+            }
+            base = base.replaceAll("\\s+", "_");
+
+            String candidato = base;
+            int sufijo = 2;
+            while (CLIENTES.putIfAbsent(candidato.toLowerCase(Locale.ROOT), this) != null) {
+                candidato = base + sufijo;
+                sufijo++;
+            }
+            return candidato;
+        }
+
+        private void cerrarConexion() {
+            try {
+                socket.close();
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
+    private static void broadcastUsuario(String remitente, String mensaje) {
+        for (ClientHandler cliente : CLIENTES.values()) {
+            if (!cliente.nombreUsuario.equals(remitente)) {
+                cliente.salida.println("[MENSAJE de " + remitente + "] " + mensaje);
+            }
+        }
+    }
+
+    private static void broadcastSistema(String mensaje, String excluirUsuario) {
+        for (ClientHandler cliente : CLIENTES.values()) {
+            if (!cliente.nombreUsuario.equals(excluirUsuario)) {
+                cliente.salida.println("[SISTEMA] " + mensaje);
+            }
+        }
+    }
+
+    private static ClientHandler buscarCliente(String nombre) {
+        if (nombre == null || nombre.isBlank()) {
+            return null;
+        }
+        return CLIENTES.get(nombre.trim().toLowerCase(Locale.ROOT));
+    }
+
+    private static String listarClientes() {
+        List<String> nombres = new ArrayList<>();
+        for (ClientHandler cliente : CLIENTES.values()) {
+            nombres.add(cliente.nombreUsuario);
+        }
+        nombres.sort(String::compareToIgnoreCase);
+        return String.join(", ", nombres);
+    }
+}
