@@ -14,12 +14,13 @@ public class Utilidades {
     static String menuAyuda() {
         return """
                 [SERVIDOR] Comandos disponibles:
-                *HELP                 -> muestra esta ayuda
-                *TIME o *DATE         -> consulta fecha y hora
-                *RESOLVE "2+2*5"      -> resuelve una expresión matemática
-                *LIST                 -> lista clientes conectados
-                *ALL "hola a todos"   -> envía mensaje a todos
-                *usuario "hola"       -> envía mensaje privado
+                /HELP                 -> muestra esta ayuda
+                /TIME o /DATE         -> consulta fecha y hora
+                /RESOLVE "2+2*5"      -> resuelve una expresión matemática
+                /LIST                 -> lista clientes conectados
+                /HISTORY              -> muestra historial de mensajes públicos
+                /ALL "hola a todos"   -> envía mensaje a todos
+                /usuario "hola"       -> envía mensaje privado
                 SALIR                 -> cierra la conexión
                 """;
     }
