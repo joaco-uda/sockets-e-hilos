@@ -19,6 +19,11 @@ public class Cliente {
             System.out.println("Conectado al servidor " + Utilidades.HOST + ":" + Utilidades.PUERTO);
             System.out.print("Elegí tu nombre de usuario: ");
             String nombreSolicitado = scanner.nextLine().trim();
+            String errorValidacion = Utilidades.validarNombreUsuario(nombreSolicitado);
+            if (errorValidacion != null) {
+                System.out.println("Nombre inválido: " + errorValidacion);
+                return;
+            }
             salida.println(nombreSolicitado);
 
             Thread receptor = new Thread(() -> {

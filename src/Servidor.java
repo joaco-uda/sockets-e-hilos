@@ -10,28 +10,35 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
 public class Servidor {
 
     private static final Map<String, ClientHandler> CLIENTES = new ConcurrentHashMap<>();
     private static final List<String> HISTORIAL_PUBLICO = Collections.synchronizedList(new ArrayList<>());
     private static final int MAX_HISTORIAL = 100;
+    private static volatile Consumer<String> logger = System.out::println;
 
     private Servidor() {
     }
 
     static void iniciarServidor() {
+        iniciarServidor(System.out::println);
+    }
+
+    static void iniciarServidor(Consumer<String> logConsumer) {
+        logger = logConsumer == null ? System.out::println : logConsumer;
         try (ServerSocket serverSocket = new ServerSocket(Utilidades.PUERTO)) {
-            System.out.println("Servidor iniciado en el puerto " + Utilidades.PUERTO + ".");
-            System.out.println("Esperando clientes...");
+            logServidor("Servidor iniciado en el puerto " + Utilidades.PUERTO + ".");
+            logServidor("Esperando clientes...");
 
             while (true) {
                 Socket socketCliente = serverSocket.accept();
-                System.out.println("[CONEXION] Nueva conexión desde " + socketCliente.getInetAddress());
+                logServidor("[CONEXION] Nueva conexión desde " + socketCliente.getInetAddress());
                 new ClientHandler(socketCliente).start();
             }
         } catch (IOException e) {
-            System.out.println("Error en el servidor: " + e.getMessage());
+            logServidor("Error en el servidor: " + e.getMessage());
         }
     }
 
@@ -57,14 +64,24 @@ public class Servidor {
                     return;
                 }
 
-                nombreUsuario = registrarNombreUnico(nombreSolicitado);
-                salida.println("Bienvenido/a " + nombreUsuario + ".");
-                if (!nombreUsuario.equals(nombreSolicitado.trim())) {
-                    salida.println("El nombre solicitado ya estaba en uso. Se te asignó: " + nombreUsuario);
+                String errorValidacion = Utilidades.validarNombreUsuario(nombreSolicitado);
+                if (errorValidacion != null) {
+                    salida.println("[SERVIDOR] Nombre de usuario inválido: " + errorValidacion);
+                    cerrarConexion();
+                    return;
                 }
+
+                nombreUsuario = registrarNombre(nombreSolicitado);
+                if (nombreUsuario == null) {
+                    salida.println("[SERVIDOR] El nombre de usuario ya está en uso.");
+                    cerrarConexion();
+                    return;
+                }
+
+                salida.println("Bienvenido/a " + nombreUsuario + ".");
                 salida.println(Utilidades.menuAyuda());
 
-                Utilidades.log(nombreUsuario + " quedó conectado.");
+                logServidor(nombreUsuario + " quedó conectado.");
                 broadcastSistema(nombreUsuario + " se unió al chat.", nombreUsuario);
 
                 String mensaje;
@@ -75,7 +92,7 @@ public class Servidor {
                         continue;
                     }
 
-                    Utilidades.log(nombreUsuario + " -> " + mensaje);
+                    logServidor(nombreUsuario + " -> " + mensaje);
 
                     if ("SALIR".equalsIgnoreCase(mensaje)) {
                         salida.println("[SERVIDOR] Desconectado. Nos vemos!");
@@ -85,7 +102,7 @@ public class Servidor {
                     procesarComando(mensaje);
                 }
             } catch (IOException e) {
-                Utilidades.log("Conexión cerrada con " + nombreUsuario + ": " + e.getMessage());
+                logServidor("Conexión cerrada con " + nombreUsuario + ": " + e.getMessage());
             } finally {
                 desconectarCliente();
             }
@@ -178,26 +195,19 @@ public class Servidor {
         private void desconectarCliente() {
             if (nombreUsuario != null) {
                 CLIENTES.remove(nombreUsuario.toLowerCase(Locale.ROOT), this);
-                Utilidades.log(nombreUsuario + " se desconectó.");
+                logServidor(nombreUsuario + " se desconectó.");
                 broadcastSistema(nombreUsuario + " salió del chat.", nombreUsuario);
             }
             cerrarConexion();
         }
 
-        private String registrarNombreUnico(String nombreSolicitado) {
-            String base = nombreSolicitado == null ? "" : nombreSolicitado.trim();
-            if (base.isEmpty()) {
-                base = "Cliente";
+        private String registrarNombre(String nombreSolicitado) {
+            String normalizado = Utilidades.normalizarNombreUsuario(nombreSolicitado);
+            if (normalizado.isEmpty()) {
+                return null;
             }
-            base = base.replaceAll("\\s+", "_");
-
-            String candidato = base;
-            int sufijo = 2;
-            while (CLIENTES.putIfAbsent(candidato.toLowerCase(Locale.ROOT), this) != null) {
-                candidato = base + sufijo;
-                sufijo++;
-            }
-            return candidato;
+            ClientHandler previo = CLIENTES.putIfAbsent(normalizado.toLowerCase(Locale.ROOT), this);
+            return previo == null ? normalizado : null;
         }
 
         private void cerrarConexion() {
@@ -266,5 +276,10 @@ public class Servidor {
             }
             return sb.toString().trim();
         }
+    }
+
+    private static void logServidor(String mensaje) {
+        String linea = "[LOG " + Utilidades.ahora() + "] " + mensaje;
+        logger.accept(linea);
     }
 }
